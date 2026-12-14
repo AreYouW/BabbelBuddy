@@ -24,8 +24,8 @@ A self-hosted word finder and multi-word solver for **Towers of Babble**. Enter 
 You need Docker with the Compose plugin.
 
 ```sh
-git clone <this repo> babble-helper
-cd babble-helper
+git clone https://github.com/KCS-LLC/BabbelBuddy.git
+cd BabbelBuddy
 docker compose up -d --build
 ```
 

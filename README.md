@@ -35,6 +35,30 @@ To change the port, edit `ports` in `compose.yaml`. To change the default dictio
 
 Blocked words are stored in `state/blocked.txt`.
 
+### Windows
+
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and start it. Wait until it says the engine is running.
+2. Get the code. Either:
+   - **With git:** run the three commands above in PowerShell, or
+   - **Without git:** on this page click **Code → Download ZIP**, extract it, then in PowerShell:
+     ```powershell
+     cd $HOME\Downloads\BabbelBuddy-main
+     docker compose up -d --build
+     ```
+3. Open <http://localhost:8090>.
+
+Docker Desktop restarts the app automatically whenever Docker is running.
+
+### Stop or update
+
+```sh
+docker compose down                  # stop
+git pull                             # update (or download a fresh ZIP)
+docker compose up -d --build         # rebuild and start
+```
+
+Your blocked words in `state/` are kept across `git pull` updates. If you update with a fresh ZIP, copy the old `state` folder into the new one.
+
 ## Word lists
 
 The Scrabble tournament lists are copyrighted, so they are **not included in this repo**. `tools/fetch_lists.py` downloads them during the Docker build from a pinned commit of [scrabblewords/scrabblewords](https://github.com/scrabblewords/scrabblewords) and checks each file's SHA-256 hash. Only ENABLE, which is public domain, ships in `data/`.

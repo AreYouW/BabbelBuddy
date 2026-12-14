@@ -66,7 +66,12 @@ class Filters:
             return False
         if self.exclude_nouns and "n" in pos:
             return False
-        if self.include_pos and not any(p in pos for p in self.include_pos):
+        if self.include_pos == "n":
+            # The game treats any word that can be another part of speech as a
+            # modifier, so "nouns only" means words tagged ONLY as nouns.
+            if pos != "n":
+                return False
+        elif self.include_pos and not any(p in pos for p in self.include_pos):
             return False
         return True
 

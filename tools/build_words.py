@@ -55,7 +55,10 @@ def read_list(path: str) -> dict[str, tuple[set[str], str]]:
             word = word.upper()
             if not word.isalpha() or not word.isascii() or len(word) > MAX_LEN:
                 continue
-            tags = {COLLINS_POS[t] for t in re.findall(r"\[([a-z]+)", rest) if t in COLLINS_POS}
+            # NWL appends derived words ("... [v ...] : RUGGEDIZATION [n]"); their tags
+            # belong to the derived word, not this one.
+            own = re.split(r"\]\s+:\s+[A-Z]", rest, maxsplit=1)[0]
+            tags = {COLLINS_POS[t] for t in re.findall(r"\[([a-z]+)", own) if t in COLLINS_POS}
             out[word] = (tags, clean_def(rest))
     return out
 

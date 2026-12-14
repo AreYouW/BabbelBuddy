@@ -28,7 +28,8 @@ def counts_to_str(v) -> str:
 
 
 QUESTS = {"pal": "Palindrome", "rep3": "3+ of one letter", "rep4": "4+ of one letter",
-          "yonly": "Y is the only vowel", "pair2": "Double pair", "bookend": "Book end"}
+          "yonly": "Y is the only vowel", "pair2": "Double pair", "bookend": "Book end",
+          "vheavy": "Vowel heavy"}
 MIN_LEN = 3   # the game rejects words shorter than this
 
 
@@ -41,6 +42,8 @@ def quest_ok(word: str, quest: str) -> bool:
         return sum(1 for c in set(word) if word.count(c) >= 2) >= 2
     if quest == "bookend":  # starts and ends with the same letter
         return word[0] == word[-1]
+    if quest == "vheavy":   # 6+ letters, at most 2 consonants (Y counts as a consonant)
+        return len(word) >= 6 and sum(c not in "AEIOU" for c in word) <= 2
     if quest.startswith("rep"):
         n = int(quest[3:])
         return max(word.count(c) for c in set(word)) >= n

@@ -398,6 +398,12 @@ function clearResults() {
 }
 $("#clear").onclick = () => {
   ["letters", "must_letters", "must_words", "starts", "contains", "ends"].forEach(f => $("#" + f).value = "");
+  // drop the "Starts with" letter too, falling back to each tab's default sort
+  startLetter = "";
+  $$(".start-letter").forEach(i => i.value = "");
+  if (solveSort === "start") solveSort = "fewest";
+  if (findSort === "start") findSort = "len";
+  markSorts();
   clearResults(); renderRack(); hidePop(); save();
   $("#letters").focus();
 };

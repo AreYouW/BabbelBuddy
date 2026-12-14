@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Babble Helper</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<meta name="theme-color" content="#14161b">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>Babble Helper</h1>
+  <nav>
+    <button class="tab active" data-tab="solve">Solver</button>
+    <button class="tab" data-tab="find">Word finder</button>
+  </nav>
+</header>
+
+<main>
+  <section class="panel inputs">
+    <label class="rack-label" for="letters">Your letters</label>
+    <div class="rack-row">
+      <input id="letters" autocomplete="off" autocapitalize="characters" spellcheck="false"
+             placeholder="e.g. AEINRSTLDOGU…" maxlength="120">
+      <button id="go" class="primary">Solve</button>
+      <button id="clear" title="Clear letters, pinned words, must-use letters and results">Clear</button>
+    </div>
+    <div id="rack-tiles" class="tiles small"></div>
+
+    <div class="grid">
+      <div class="field">
+        <span class="lbl">Word type <button id="reset-filters" class="link">reset all filters</button></span>
+        <div class="presets">
+          <button class="preset" data-preset="any">Any</button>
+          <button class="preset" data-preset="nouns" title="Nouns build units">Nouns</button>
+          <button class="preset" data-preset="mods" title="Adjectives/adverbs, excluding anything that can be a noun">Modifiers</button>
+        </div>
+        <div class="chips">
+          <label class="chip"><input type="checkbox" value="n"> noun</label>
+          <label class="chip"><input type="checkbox" value="v"> verb</label>
+          <label class="chip"><input type="checkbox" value="a"> adj</label>
+          <label class="chip"><input type="checkbox" value="r"> adv</label>
+          <label class="chip"><input type="checkbox" value="x"> other</label>
+          <label class="chip warn"><input type="checkbox" id="exclude_nouns"> exclude nouns</label>
+        </div>
+        <small class="hint">Ticked chips mean "can be". None ticked = any. Tags are approximate (Collins + WordNet).</small>
+      </div>
+      <div class="field">
+        <span class="lbl">Dictionary</span>
+        <select id="dict"></select>
+      </div>
+      <div class="field">
+        <span class="lbl">Quest</span>
+        <select id="quest">
+          <option value="">none</option>
+          <option value="pal">Palindrome (LEVEL, ROTOR)</option>
+          <option value="rep3">3+ of one letter (BANANA)</option>
+          <option value="rep4">4+ of one letter (ASSESSES)</option>
+          <option value="yonly">Y is the only vowel (GYM, RHYTHM)</option>
+          <option value="pair2">Double pair (PAPA, TOMATO)</option>
+          <option value="bookend">Book end (POP, DID, MOM)</option>
+        </select>
+        <small class="hint">★ quest words and combos containing them are listed first; everything else still shows below.</small>
+      </div>
+      <div class="field">
+        <span class="lbl">Length</span>
+        <div class="inline">
+          <input id="min_len" type="number" min="3" max="15" value="3"> to
+          <input id="max_len" type="number" min="3" max="15" value="15">
+        </div>
+      </div>
+      <div class="field">
+        <span class="lbl">Must use letters</span>
+        <input id="must_letters" class="letters-in" placeholder="e.g. QZ" autocomplete="off">
+      </div>
+      <div class="field solve-only">
+        <span class="lbl">Pinned words <small>(always included)</small></span>
+        <input id="must_words" class="letters-in" placeholder="e.g. FORT, DOCTOR" autocomplete="off">
+      </div>
+      <div class="field solve-only">
+        <span class="lbl">Show near-misses</span>
+        <select id="slack">
+          <option value="0">best only</option>
+          <option value="1">best +1 leftover</option>
+          <option value="2">best +2 leftover</option>
+          <option value="3">best +3 leftover</option>
+        </select>
+      </div>
+      <div class="field solve-only">
+        <span class="lbl">Search time</span>
+        <select id="time_limit">
+          <option value="1.5">1.5 s</option>
+          <option value="3" selected>3 s</option>
+          <option value="6">6 s</option>
+          <option value="12">12 s</option>
+        </select>
+      </div>
+      <div class="field find-only hidden">
+        <span class="lbl">Starts / contains / ends</span>
+        <div class="inline">
+          <input id="starts" class="letters-in short" placeholder="starts">
+          <input id="contains" class="letters-in short" placeholder="contains">
+          <input id="ends" class="letters-in short" placeholder="ends">
+        </div>
+      </div>
+    </div>
+
+    <details class="tools">
+      <summary>Dictionary tools: check a word · blocked words (<span id="blocked-count">0</span>)</summary>
+      <div class="grid">
+        <div class="field">
+          <span class="lbl">Check a word</span>
+          <div class="inline">
+            <input id="check-word" class="letters-in short" placeholder="word" autocomplete="off">
+            <button id="check-go">Check</button>
+          </div>
+          <div id="check-out" class="hint">Shows which lists contain a word. Type in a few the game rejected or accepted to see which list matches the game.</div>
+        </div>
+        <div class="field">
+          <span class="lbl">Blocked words <small>(the game rejects these; never suggested)</small></span>
+          <div class="inline">
+            <input id="block-word" class="letters-in short" placeholder="word" autocomplete="off">
+            <button id="block-go">Block</button>
+          </div>
+          <div id="blocked-list" class="chips"></div>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <section id="solve-out" class="panel out">
+    <div class="out-head">
+      <div id="solve-status" class="status">Enter your letters and press Solve.</div>
+      <div class="sorts">
+        <span class="lbl">Sort</span>
+        <button class="sort active" data-sort="fewest">Fewest words</button>
+        <button class="sort" data-sort="most">Most words</button>
+        <button class="sort" data-sort="score">Top score</button>
+        <button class="sort" data-sort="longest">Longest word</button>
+        <button class="sort hidden" data-sort="quest" id="sort-quest">Most ★ quest words</button>
+        <span class="startsort"><button class="sort" data-sort="start">Starts with</button><input class="start-letter" maxlength="1" placeholder="?" autocomplete="off" title="Letter: combos with the longest word starting with it come first"></span>
+      </div>
+    </div>
+    <div id="solutions"></div>
+    <button id="more" class="hidden">Show more</button>
+  </section>
+
+  <section id="find-out" class="panel out hidden">
+    <div class="out-head">
+      <div id="find-status" class="status">Enter your letters and press Find.</div>
+      <div class="sorts">
+        <span class="lbl">Sort</span>
+        <button class="fsort active" data-sort="len">Length</button>
+        <button class="fsort" data-sort="score">Score</button>
+        <button class="fsort" data-sort="alpha">A–Z</button>
+        <span class="startsort"><button class="fsort" data-sort="start">Starts with</button><input class="start-letter" maxlength="1" placeholder="?" autocomplete="off" title="Letter: longest words starting with it come first"></span>
+      </div>
+    </div>
+    <div id="words"></div>
+  </section>
+</main>
+
+<div id="pop" class="pop hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

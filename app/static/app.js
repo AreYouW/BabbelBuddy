@@ -1,0 +1,486 @@
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const SCORES = {A:1,B:3,C:3,D:2,E:1,F:4,G:2,H:4,I:1,J:8,K:5,L:1,M:3,N:1,O:1,P:3,Q:10,R:1,S:1,T:1,U:1,V:4,W:4,X:8,Y:4,Z:10};
+const POS_NAMES = {n: "noun", v: "verb", a: "adj", r: "adv", x: "other"};
+const PAGE = 50;
+
+let tab = "solve", solveData = null, solveSort = "fewest", shown = PAGE;
+let findData = null, findSort = "len";
+let startLetter = "";   // "Starts with" sort letter, shared by both tabs
+
+const clean = s => (s || "").toUpperCase().replace(/[^A-Z]/g, "");
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+// ---------- persisted settings ----------
+const FIELDS = ["dict", "quest", "letters", "min_len", "max_len", "must_letters", "must_words", "slack", "time_limit", "starts", "contains", "ends"];
+function save() {
+  const s = {tab, solveSort, findSort, startLetter, pos: chipsPos(), exclude_nouns: $("#exclude_nouns").checked};
+  FIELDS.forEach(f => s[f] = $("#" + f).value);
+  localStorage.setItem("babble", JSON.stringify(s));
+}
+function load() {
+  let s; try { s = JSON.parse(localStorage.getItem("babble") || "{}"); } catch { s = {}; }
+  FIELDS.forEach(f => { if (s[f] != null) $("#" + f).value = s[f]; });
+  if (+$("#min_len").value < 3) $("#min_len").value = 3;   // older saved settings allowed 2
+  $$(".chips input[value]").forEach(c => c.checked = (s.pos || "").includes(c.value));
+  $("#exclude_nouns").checked = !!s.exclude_nouns;
+  if (s.solveSort) solveSort = s.solveSort;
+  if (s.findSort) findSort = s.findSort;
+  startLetter = clean(s.startLetter).slice(0, 1);
+  $$(".start-letter").forEach(i => i.value = startLetter);
+  setTab(s.tab || "solve");
+  markSorts();
+  syncQuestSort();
+  renderRack();
+}
+
+// ---------- filters ----------
+function chipsPos() { return $$(".chips input[value]:checked").map(c => c.value).join(""); }
+function filterParams() {
+  return {
+    min_len: Math.max(3, +$("#min_len").value || 3), max_len: +$("#max_len").value || 15,
+    pos: chipsPos(), exclude_nouns: $("#exclude_nouns").checked, dict: $("#dict").value,
+    quest: $("#quest").value,
+  };
+}
+function syncQuestSort() {
+  const on = !!$("#quest").value;
+  $("#sort-quest").classList.toggle("hidden", !on);
+  if (!on && solveSort === "quest") { solveSort = "fewest"; markSorts(); }
+}
+$("#quest").addEventListener("change", () => { syncQuestSort(); save(); if (clean($("#letters").value)) go(); });
+$$(".preset").forEach(b => b.onclick = () => {
+  const p = b.dataset.preset;
+  const want = p === "nouns" ? "n" : p === "mods" ? "ar" : "";
+  $$(".chips input[value]").forEach(c => c.checked = want.includes(c.value));
+  $("#exclude_nouns").checked = p === "mods";
+  save();
+});
+
+// ---------- tabs ----------
+function setTab(t) {
+  tab = t;
+  $$(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === t));
+  $$(".solve-only").forEach(e => e.classList.toggle("hidden", t !== "solve"));
+  $$(".find-only").forEach(e => e.classList.toggle("hidden", t !== "find"));
+  $("#solve-out").classList.toggle("hidden", t !== "solve");
+  $("#find-out").classList.toggle("hidden", t !== "find");
+  $("#go").textContent = t === "solve" ? "Solve" : "Find";
+}
+$$(".tab").forEach(b => b.onclick = () => { setTab(b.dataset.tab); save(); });
+
+// ---------- tiles ----------
+function tiles(str, cls = "") {
+  const box = el("span", "tiles " + cls);
+  for (const c of str) {
+    const t = el("span", "tile" + (cls.includes("left") ? " left" : ""), c);
+    if (!cls.includes("small")) t.append(el("sub", null, SCORES[c]));
+    box.append(t);
+  }
+  return box;
+}
+function renderRack() {
+  const s = clean($("#letters").value);
+  const box = $("#rack-tiles");
+  box.replaceChildren(...(s ? [...tiles(s, "small").children] : []));
+  if (s) box.append(el("span", "hint", ` ${s.length} letters`));
+}
+$("#letters").addEventListener("input", renderRack);
+
+// ---------- go ----------
+function go() { save(); tab === "solve" ? solve() : find(); }
+$("#go").onclick = go;
+$$("input").forEach(i => {
+  if (!i.closest(".tools")) i.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+});
+
+async function solve() {
+  const letters = clean($("#letters").value);
+  if (!letters) return;
+  const body = {
+    letters, ...filterParams(),
+    must_letters: clean($("#must_letters").value),
+    must_words: $("#must_words").value.split(/[\s,;]+/).map(clean).filter(Boolean),
+    slack: +$("#slack").value, time_limit: +$("#time_limit").value,
+    start: solveSort === "start" ? startLetter : "",
+  };
+  const st = $("#solve-status");
+  st.textContent = `Searching (up to ${body.time_limit}s)…`;
+  $("#go").disabled = true;
+  try {
+    const r = await fetch("/api/solve", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    solveData = await r.json();
+    solveData.startReq = body.start;
+  } catch (e) { solveData = {error: String(e)}; }
+  $("#go").disabled = false;
+  shown = PAGE;
+  renderSolutions();
+}
+
+const SORTERS = {
+  fewest: (a, b) => a.left_n - b.left_n || a.n - b.n || b.score - a.score,
+  most: (a, b) => a.left_n - b.left_n || b.n - a.n || b.score - a.score,
+  score: (a, b) => a.left_n - b.left_n || b.score - a.score || a.n - b.n,
+  longest: (a, b) => a.left_n - b.left_n || b.longest - a.longest || a.n - b.n,
+  quest: (a, b) => a.left_n - b.left_n || (b.nq || 0) - (a.nq || 0) || a.n - b.n,
+  start: (a, b) => {
+    if (!startLetter) return SORTERS.fewest(a, b);
+    const ka = startKey(a), kb = startKey(b);
+    return kb[0] - ka[0] || kb[1] - ka[1] || a.left_n - b.left_n || a.n - b.n;
+  },
+};
+// [length, score] of the combo's best word starting with startLetter (any anagram counts)
+function startKey(s) {
+  if (s._skL !== startLetter) {
+    s._skL = startLetter;
+    s._sk = [0, 0];
+    for (const g of s.groups) {
+      const w = g.find(x => x.w.startsWith(startLetter));
+      if (w && (w.w.length > s._sk[0] || (w.w.length === s._sk[0] && w.s > s._sk[1]))) s._sk = [w.w.length, w.s];
+    }
+  }
+  return s._sk;
+}
+
+function renderSolutions() {
+  const st = $("#solve-status"), list = $("#solutions");
+  list.replaceChildren();
+  $("#more").classList.add("hidden");
+  const d = solveData;
+  if (!d) return;
+  if (d.error || d.detail) { st.textContent = d.error || JSON.stringify(d.detail); return; }
+  if (!d.solutions.length) { st.textContent = "No solutions found with these filters."; return; }
+  st.replaceChildren();
+  const best = d.best_left;
+  const optimal = d.proven || best === 0;
+  st.append(el("b", null, best === 0 ? "All letters used! " : `Best: ${best} letter${best === 1 ? "" : "s"} left over `),
+            el("span", optimal ? "ok" : null, optimal ? "(optimal) " : "(best found, search not exhaustive) "),
+            `· ${d.found.toLocaleString()} combos found in ${d.elapsed}s` + (d.truncated && !optimal ? " · try a longer search time" : ""));
+  if (d.quest) {
+    const q = $("#quest").selectedOptions[0]?.textContent.replace(/\s*\(.*\)$/, "") || "quest";
+    const line = el("div");
+    if (!d.quest_possible) line.append(el("span", null, `★ No "${q}" word can be made from these letters.`));
+    else if (d.quest_best_left == null) line.append(el("span", null, `★ No "${q}" combo found in time. Try a longer search time.`));
+    else line.append(el("b", "ok", `★ ${q}: `), d.quest_best_left === 0 ? "can use all letters" : `best ${d.quest_best_left} left over`);
+    st.append(line);
+  }
+
+  if (solveSort === "start" && startLetter && !d.solutions.some(s => startKey(s)[0] > 0))
+    st.append(el("div", null, `No combo has a word starting with ${startLetter}.`));
+
+  const sols = [...d.solutions];
+  // sort words within each solution longest first
+  sols.forEach(s => s.groups.sort((a, b) => b[0].w.length - a[0].w.length));
+  const base = SORTERS[solveSort];
+  sols.sort(d.quest ? (a, b) => (b.nq > 0) - (a.nq > 0) || base(a, b) : base);
+  sols.slice(0, shown).forEach((s, i, arr) => {
+    if (d.quest && s.nq === 0 && (i === 0 || arr[i - 1].nq > 0))
+      list.append(el("div", "divider", "Without a ★ quest word"));
+    list.append(solutionRow(s, i, d.pinned));
+  });
+  if (sols.length > shown) {
+    const m = $("#more");
+    m.classList.remove("hidden");
+    m.textContent = `Show more (${sols.length - shown} more)`;
+  }
+}
+
+function solutionRow(s, i, pinned) {
+  const row = el("div", "sol");
+  row.append(el("span", "rank", "#" + (i + 1)));
+  for (const p of pinned) row.append(wordChip(p, [p], true));
+  const L = solveSort === "start" ? startLetter : "";
+  for (const g of s.groups) {
+    const shownWord = (L && !g[0].q && g.find(x => x.w.startsWith(L))) || g[0];
+    const chip = wordChip(shownWord, g);
+    if (L && shownWord.w.startsWith(L)) chip.classList.add("startw");
+    row.append(chip);
+  }
+  if (s.left_n) {
+    const lo = el("span", "leftover", "left:");
+    lo.append(tiles(s.left, "small left"));
+    row.append(lo);
+  }
+  row.append(el("span", "meta", `${s.n + pinned.length} words · ${s.score} pts · longest ${s.longest}` +
+                                (solveData.quest ? ` · ${s.nq} ★` : "")));
+  return row;
+}
+
+function posBadge(p) {
+  const b = el("span", "pos");
+  [...p].forEach((c, i) => {
+    const t = el("span", c === "n" ? "n" : null, (i ? "/" : "") + (c === "n" ? "N" : c));
+    b.append(t);
+  });
+  return b;
+}
+
+function wordChip(info, alts, pinned = false) {
+  const c = el("span", "word" + (pinned ? " pinned" : "") + (info.q ? " quest" : ""), info.w);
+  if (info.q) c.prepend(el("span", "star", "★"));
+  c.append(posBadge(info.p));
+  if (alts.length > 1) c.append(el("span", "alt", `+${alts.length - 1}`));
+  c.onclick = e => { e.stopPropagation(); showPop(c, info, alts); };
+  return c;
+}
+
+$("#more").onclick = () => { shown += PAGE; renderSolutions(); };
+$$(".sort").forEach(b => b.onclick = () => { solveSort = b.dataset.sort; afterSortChange(b); });
+$$(".fsort").forEach(b => b.onclick = () => { findSort = b.dataset.sort; afterSortChange(b); });
+
+// Re-render, or re-run the search when the server must rank by a new start letter
+// (it only sends the top combos/words per sort).
+function afterSortChange(src) {
+  markSorts(); save();
+  const inSolve = !!src.closest("#solve-out");
+  if (inSolve) {
+    if (solveSort === "start" && !startLetter) src.closest(".sorts").querySelector(".start-letter").focus();
+    if (solveData && !solveData.error && solveSort === "start" && solveData.startReq !== startLetter) solve();
+    else renderSolutions();
+  } else {
+    if (findSort === "start" && !startLetter) src.closest(".sorts").querySelector(".start-letter").focus();
+    if (findData && !findData.error && findSort === "start" && findData.startReq !== startLetter) find();
+    else renderWords();
+  }
+}
+$$(".start-letter").forEach(inp => inp.addEventListener("input", () => {
+  startLetter = clean(inp.value).slice(-1);
+  $$(".start-letter").forEach(i => i.value = startLetter);
+  const inSolve = !!inp.closest("#solve-out");
+  if (inSolve) solveSort = startLetter ? "start" : (solveSort === "start" ? "fewest" : solveSort);
+  else findSort = startLetter ? "start" : (findSort === "start" ? "len" : findSort);
+  afterSortChange(inp);
+}));
+function markSorts() {
+  $$(".sort").forEach(b => b.classList.toggle("active", b.dataset.sort === solveSort));
+  $$(".fsort").forEach(b => b.classList.toggle("active", b.dataset.sort === findSort));
+}
+
+// ---------- word finder ----------
+async function find() {
+  const letters = clean($("#letters").value);
+  if (!letters) return;
+  const f = filterParams();
+  const q = new URLSearchParams({letters, ...f, must: clean($("#must_letters").value),
+    starts: clean($("#starts").value), contains: clean($("#contains").value), ends: clean($("#ends").value),
+    start: findSort === "start" ? startLetter : ""});
+  $("#find-status").textContent = "Searching…";
+  try {
+    findData = await (await fetch("/api/words?" + q)).json();
+    findData.startReq = q.get("start");
+  } catch (e) { findData = {error: String(e)}; }
+  renderWords();
+}
+
+function renderWords() {
+  const st = $("#find-status"), out = $("#words");
+  out.replaceChildren();
+  const d = findData;
+  if (!d) return;
+  if (d.error || d.detail) { st.textContent = d.error || JSON.stringify(d.detail); return; }
+  st.textContent = `${d.total.toLocaleString()} words` + (d.total > d.words.length ? ` (showing ${d.words.length})` : "") +
+    ($("#quest").value ? ` · ${d.quest_total} ★ quest` : "");
+  let words = [...d.words];
+  const questWords = words.filter(w => w.q);
+  if (questWords.length) {
+    const g = el("div", "len-group quest-group");
+    g.append(el("h3", null, `★ Quest words (${questWords.length})`));
+    const l = el("div", "list");
+    questWords.forEach(w => l.append(finderChip(w)));
+    g.append(l);
+    out.append(g);
+    words = words.filter(w => !w.q);
+  }
+  if (findSort === "start" && startLetter) {
+    const sw = words.filter(w => w.w.startsWith(startLetter))
+      .sort((a, b) => b.w.length - a.w.length || b.s - a.s);
+    const g = el("div", "len-group start-group");
+    g.append(el("h3", null, `Starts with ${startLetter} (${sw.length})`));
+    const l = el("div", "list");
+    if (sw.length) sw.forEach(w => l.append(finderChip(w)));
+    else l.append(el("span", "hint", `No words starting with ${startLetter} from these letters.`));
+    g.append(l);
+    out.append(g);
+    words = words.filter(w => !w.w.startsWith(startLetter));
+  }
+  if (findSort === "alpha") words.sort((a, b) => a.w.localeCompare(b.w));
+  else if (findSort === "score") words.sort((a, b) => b.s - a.s || b.w.length - a.w.length);
+  if (findSort === "len" || findSort === "start") {
+    const groups = new Map();
+    words.forEach(w => { if (!groups.has(w.w.length)) groups.set(w.w.length, []); groups.get(w.w.length).push(w); });
+    for (const [len, ws] of groups) {
+      const g = el("div", "len-group");
+      g.append(el("h3", null, `${len} letters (${ws.length})`));
+      const l = el("div", "list");
+      ws.forEach(w => l.append(finderChip(w)));
+      g.append(l);
+      out.append(g);
+    }
+  } else {
+    const l = el("div", "list");
+    l.style.cssText = "display:flex;flex-wrap:wrap;gap:.35rem";
+    words.forEach(w => l.append(finderChip(w)));
+    out.append(l);
+  }
+}
+function finderChip(w) {
+  const c = el("span", "word" + (w.q ? " quest" : ""), w.w);
+  if (w.q) c.prepend(el("span", "star", "★"));
+  c.append(el("sup", null, w.s), posBadge(w.p));
+  c.onclick = e => { e.stopPropagation(); showPop(c, w, [w]); };
+  return c;
+}
+
+// ---------- popover ----------
+const pop = $("#pop");
+function showPop(anchor, info, alts) {
+  pop.replaceChildren();
+  pop.append(el("h4", null, `${info.w}  ·  ${info.s} pts`));
+  pop.append(el("div", "hint", [...info.p].map(c => POS_NAMES[c]).join(", ")));
+  pop.append(el("div", "def", info.d || "(no definition)"));
+  if (alts.length > 1) {
+    pop.append(el("div", "lbl", "Anagrams (same letters)"));
+    const a = el("div", "alts");
+    alts.forEach(x => {
+      const c = el("span", "word", x.w);
+      c.append(posBadge(x.p));
+      c.title = x.d;
+      c.onclick = e => { e.stopPropagation(); showPop(anchor, x, alts); };
+      a.append(c);
+    });
+    pop.append(a);
+  }
+  const lists = el("div", "lists hint", "checking lists…");
+  pop.append(lists);
+  checkWord(info.w).then(r => { if (r) lists.replaceChildren(listMembership(r)); });
+  const act = el("div", "actions");
+  const pin = el("button", null, "Pin & re-solve");
+  pin.onclick = () => {
+    const cur = $("#must_words").value.split(/[\s,;]+/).map(clean).filter(Boolean);
+    cur.push(info.w);
+    $("#must_words").value = cur.join(", ");
+    hidePop(); setTab("solve"); go();
+  };
+  const copy = el("button", null, "Copy");
+  copy.onclick = () => { navigator.clipboard?.writeText(info.w); copy.textContent = "Copied"; };
+  const rej = el("button", "danger", "Game rejects this");
+  rej.title = "Block this word: it will never be suggested again (undo under Dictionary tools)";
+  rej.onclick = async () => { await blockWord(info.w); hidePop(); go(); };
+  act.append(pin, rej, copy);
+  pop.append(act);
+  pop.classList.remove("hidden");
+  const r = anchor.getBoundingClientRect();
+  const pw = pop.offsetWidth, ph = pop.offsetHeight;
+  let x = Math.min(r.left, window.innerWidth - pw - 8);
+  let y = r.bottom + 6;
+  if (y + ph > window.innerHeight - 8) y = Math.max(8, r.top - ph - 6);
+  pop.style.left = Math.max(8, x) + "px";
+  pop.style.top = y + "px";
+}
+function hidePop() { pop.classList.add("hidden"); }
+document.addEventListener("click", e => { if (!pop.contains(e.target)) hidePop(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") hidePop(); });
+window.addEventListener("scroll", hidePop, {passive: true});
+
+// ---------- clear / reset ----------
+function clearResults() {
+  solveData = null; findData = null;
+  $("#solutions").replaceChildren(); $("#words").replaceChildren();
+  $("#more").classList.add("hidden");
+  $("#solve-status").textContent = "Enter your letters and press Solve.";
+  $("#find-status").textContent = "Enter your letters and press Find.";
+}
+$("#clear").onclick = () => {
+  ["letters", "must_letters", "must_words", "starts", "contains", "ends"].forEach(f => $("#" + f).value = "");
+  clearResults(); renderRack(); hidePop(); save();
+  $("#letters").focus();
+};
+$("#reset-filters").onclick = () => {
+  $$(".chips input[value]").forEach(c => c.checked = false);
+  $("#exclude_nouns").checked = false;
+  $("#min_len").value = 3; $("#max_len").value = 15;
+  $("#slack").value = "0"; $("#time_limit").value = "3"; $("#quest").value = "";
+  syncQuestSort();
+  ["must_letters", "must_words", "starts", "contains", "ends"].forEach(f => $("#" + f).value = "");
+  save();
+};
+
+// ---------- dictionaries ----------
+let DICTS = [];
+async function loadDicts() {
+  const r = await (await fetch("/api/dicts")).json();
+  DICTS = r.dicts;
+  const sel = $("#dict");
+  sel.replaceChildren(...DICTS.map(d => {
+    const o = el("option", null, `${d.label} · ${Math.round(d.count / 1000)}k`);
+    o.value = d.id;
+    return o;
+  }));
+  sel.value = r.default;
+}
+$("#dict").addEventListener("change", () => { save(); if (clean($("#letters").value)) go(); });
+
+async function checkWord(w) {
+  try { return await (await fetch(`/api/check?word=${encodeURIComponent(w)}&dict=${$("#dict").value}`)).json(); }
+  catch { return null; }
+}
+function listMembership(r) {
+  const box = el("span");
+  box.append("In: ");
+  DICTS.forEach((d, i) => {
+    box.append(el("span", r.in.includes(d.id) ? "inlist" : "notin", d.id.toUpperCase()));
+    if (i < DICTS.length - 1) box.append(" ");
+  });
+  if (r.blocked) box.append(el("b", null, " · blocked"));
+  return box;
+}
+async function runCheck() {
+  const w = clean($("#check-word").value);
+  if (!w) return;
+  const r = await checkWord(w);
+  const out = $("#check-out");
+  out.replaceChildren();
+  if (!r) return;
+  out.append(el("b", null, w + " "), listMembership(r));
+  if (r.d) out.append(el("div", null, r.d));
+}
+$("#check-go").onclick = runCheck;
+$("#check-word").addEventListener("keydown", e => { if (e.key === "Enter") runCheck(); });
+
+// ---------- blocklist ----------
+function renderBlocked(words) {
+  $("#blocked-count").textContent = words.length;
+  $("#blocked-list").replaceChildren(...words.map(w => {
+    const c = el("span", "chip blocked", w);
+    const x = el("button", null, "✕");
+    x.title = "Unblock";
+    x.onclick = async () => {
+      renderBlocked((await (await fetch("/api/blocked?word=" + w, {method: "DELETE"})).json()).words);
+    };
+    c.append(x);
+    return c;
+  }));
+}
+async function blockWord(w) {
+  const r = await fetch("/api/blocked", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({word: w})});
+  renderBlocked((await r.json()).words);
+}
+$("#block-go").onclick = async () => {
+  const w = clean($("#block-word").value);
+  if (w) { await blockWord(w); $("#block-word").value = ""; }
+};
+$("#block-word").addEventListener("keydown", e => { if (e.key === "Enter") $("#block-go").click(); });
+
+(async () => {
+  await loadDicts();
+  const defaultDict = $("#dict").value;
+  load();
+  if (!$("#dict").value) $("#dict").value = defaultDict;   // saved list no longer exists
+  renderBlocked((await (await fetch("/api/blocked")).json()).words);
+})();

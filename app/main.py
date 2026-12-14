@@ -1,0 +1,169 @@
+import json
+import os
+import threading
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from solver import MIN_LEN, QUESTS, Filters, Lexicon, letters_only
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LISTS_DIR = os.environ.get("LISTS_DIR", os.path.join(HERE, "lists"))
+STATE_DIR = os.environ.get("STATE_DIR", "/data")
+BLOCK_FILE = os.path.join(STATE_DIR, "blocked.txt")
+MAX_RACK = 80
+
+with open(os.path.join(LISTS_DIR, "dicts.json")) as f:
+    DICTS = json.load(f)
+DICT_IDS = [d["id"] for d in DICTS]
+DEFAULT_DICT = os.environ.get("DEFAULT_DICT", "nwl2023")
+
+_lex: dict[str, Lexicon] = {}
+_sets: dict[str, frozenset] = {}
+_lock = threading.Lock()
+
+
+def get_lex(dict_id: str) -> Lexicon:
+    if dict_id not in DICT_IDS:
+        raise HTTPException(400, f"unknown dictionary {dict_id}")
+    with _lock:
+        if dict_id not in _lex:
+            _lex[dict_id] = Lexicon(os.path.join(LISTS_DIR, f"words-{dict_id}.tsv"))
+        return _lex[dict_id]
+
+
+def word_set(dict_id: str) -> frozenset:
+    """Just the words of a list, for membership checks without building a full Lexicon."""
+    if dict_id not in _sets:
+        with open(os.path.join(LISTS_DIR, f"words-{dict_id}.tsv"), encoding="utf-8") as f:
+            _sets[dict_id] = frozenset(line.split("\t", 1)[0] for line in f)
+    return _sets[dict_id]
+
+
+# ---------- blocklist (shared across workers via a file) ----------
+_block_cache = (None, frozenset())
+
+
+def blocked() -> frozenset:
+    global _block_cache
+    try:
+        mtime = os.path.getmtime(BLOCK_FILE)
+    except OSError:
+        return frozenset()
+    if _block_cache[0] != mtime:
+        with open(BLOCK_FILE, encoding="utf-8") as f:
+            _block_cache = (mtime, frozenset(w for w in (letters_only(x) for x in f) if w))
+    return _block_cache[1]
+
+
+def write_blocked(words: set[str]) -> None:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = BLOCK_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("".join(w + "\n" for w in sorted(words)))
+    os.replace(tmp, BLOCK_FILE)
+
+
+app = FastAPI(title="Babble Helper")
+app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
+
+
+def make_filters(min_len: int, max_len: int, pos: str, exclude_nouns: bool, quest: str = "") -> Filters:
+    return Filters(min_len=max(MIN_LEN, min_len), max_len=min(15, max_len),
+                   include_pos="".join(c for c in pos if c in "nvarx"),
+                   exclude_nouns=exclude_nouns, blocked=blocked(),
+                   quest=quest if quest in QUESTS else "")
+
+
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(HERE, "static", "index.html"))
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return FileResponse(os.path.join(HERE, "static", "favicon-32.png"), media_type="image/png")
+
+
+@app.get("/api/dicts")
+def dicts():
+    return {"dicts": DICTS, "default": DEFAULT_DICT}
+
+
+@app.get("/api/words")
+def words(letters: str, dict: str = DEFAULT_DICT, min_len: int = MIN_LEN, max_len: int = 15, pos: str = "",
+          exclude_nouns: bool = False, contains: str = "", starts: str = "", ends: str = "",
+          must: str = "", quest: str = "", start: str = "", limit: int = Query(3000, le=10000)):
+    lex = get_lex(dict)
+    letters = letters_only(letters)[:MAX_RACK]
+    flt = make_filters(min_len, max_len, pos, exclude_nouns, quest)
+    return lex.find_words(letters, flt, letters_only(contains), letters_only(starts),
+                          letters_only(ends), letters_only(must), limit, letters_only(start)[:1])
+
+
+class SolveReq(BaseModel):
+    letters: str
+    dict: str = DEFAULT_DICT
+    must_words: list[str] = []
+    must_letters: str = ""
+    min_len: int = MIN_LEN
+    max_len: int = 15
+    pos: str = ""
+    exclude_nouns: bool = False
+    quest: str = ""
+    start: str = ""          # sort letter: rank combos by their best word starting with it
+    slack: int = Field(0, ge=0, le=3)
+    time_limit: float = Field(3.0, ge=0.5, le=15.0)
+
+
+@app.post("/api/solve")
+def solve(req: SolveReq):
+    lex = get_lex(req.dict)
+    letters = letters_only(req.letters)[:MAX_RACK]
+    flt = make_filters(req.min_len, req.max_len, req.pos, req.exclude_nouns, req.quest)
+    must_words = [w for w in (letters_only(x) for x in req.must_words) if w]
+    return lex.solve(letters, flt, must_words, letters_only(req.must_letters),
+                     slack=req.slack, time_limit=req.time_limit, start=letters_only(req.start)[:1])
+
+
+@app.get("/api/check")
+def check(word: str, dict: str = DEFAULT_DICT):
+    """Definition (from the current list) plus which lists contain the word."""
+    w = letters_only(word)
+    lex = get_lex(dict)
+    info = lex.word_info(w) if w in lex.pos_of else {"w": w, "s": lex.score(w), "p": "", "d": ""}
+    if not info["d"]:
+        for d in DICT_IDS:   # borrow a definition from another list if this one has none
+            other = _lex.get(d)
+            if other and other.defs.get(w):
+                info = {**info, "d": other.defs[w], "p": info["p"] or other.pos_of[w]}
+                break
+    return {**info, "in": [d for d in DICT_IDS if w in word_set(d)], "blocked": w in blocked()}
+
+
+class BlockReq(BaseModel):
+    word: str
+
+
+@app.get("/api/blocked")
+def get_blocked():
+    return {"words": sorted(blocked())}
+
+
+@app.post("/api/blocked")
+def add_blocked(req: BlockReq):
+    w = letters_only(req.word)
+    if w:
+        write_blocked(set(blocked()) | {w})
+    return {"words": sorted(blocked())}
+
+
+@app.delete("/api/blocked")
+def remove_blocked(word: str):
+    write_blocked(set(blocked()) - {letters_only(word)})
+    return {"words": sorted(blocked())}
+
+
+get_lex(DEFAULT_DICT)   # warm the default list at startup

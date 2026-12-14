@@ -1,0 +1,12 @@
+services:
+  babble:
+    build: .
+    image: babble-helper:local
+    container_name: babble-helper
+    restart: unless-stopped
+    ports:
+      - "8090:8000"
+    environment:
+      DEFAULT_DICT: nwl2023
+    volumes:
+      - ./state:/data   # blocked.txt: words the game rejects

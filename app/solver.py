@@ -1,0 +1,407 @@
+"""Word finding and multi-word rack solving over a POS-tagged word list."""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+A = ord("A")
+SCORES = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                  [1, 3, 3, 2, 1, 4, 2, 4, 1, 8, 5, 1, 3, 1, 1, 3, 10, 1, 1, 1, 1, 4, 4, 8, 4, 10]))
+POS_ORDER = "nvarx"
+
+
+def letters_only(s: str) -> str:
+    return "".join(c for c in (s or "").upper() if "A" <= c <= "Z")
+
+
+def counts_of(s: str) -> np.ndarray:
+    v = np.zeros(26, dtype=np.int16)
+    for c in s:
+        v[ord(c) - A] += 1
+    return v
+
+
+def counts_to_str(v) -> str:
+    return "".join(chr(A + i) * int(n) for i, n in enumerate(v) if n > 0)
+
+
+QUESTS = {"pal": "Palindrome", "rep3": "3+ of one letter", "rep4": "4+ of one letter",
+          "yonly": "Y is the only vowel", "pair2": "Double pair", "bookend": "Book end"}
+MIN_LEN = 3   # the game rejects words shorter than this
+
+
+def quest_ok(word: str, quest: str) -> bool:
+    if quest == "pal":
+        return word == word[::-1]
+    if quest == "yonly":
+        return "Y" in word and not any(v in word for v in "AEIOU")
+    if quest == "pair2":   # two different letters each appearing at least twice, anywhere
+        return sum(1 for c in set(word) if word.count(c) >= 2) >= 2
+    if quest == "bookend":  # starts and ends with the same letter
+        return word[0] == word[-1]
+    if quest.startswith("rep"):
+        n = int(quest[3:])
+        return max(word.count(c) for c in set(word)) >= n
+    return False
+
+
+@dataclass
+class Filters:
+    min_len: int = MIN_LEN
+    max_len: int = 15
+    include_pos: str = ""        # subset of "nvarx"; empty = any
+    exclude_nouns: bool = False
+    blocked: frozenset = frozenset()   # words the game rejects
+    quest: str = ""              # key of QUESTS, or "" for none
+
+    def word_ok(self, word: str, pos: str) -> bool:
+        if word in self.blocked:
+            return False
+        if not (self.min_len <= len(word) <= self.max_len):
+            return False
+        if self.exclude_nouns and "n" in pos:
+            return False
+        if self.include_pos and not any(p in pos for p in self.include_pos):
+            return False
+        return True
+
+
+class Lexicon:
+    def __init__(self, path: str):
+        self.words: list[str] = []
+        self.pos: list[str] = []
+        self.defs: dict[str, str] = {}
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                w, p, d = line.rstrip("\n").split("\t", 2)
+                self.words.append(w)
+                self.pos.append(p)
+                self.defs[w] = d
+        self.pos_of = dict(zip(self.words, self.pos))
+        # group anagrams by signature
+        groups: dict[str, list[int]] = {}
+        for i, w in enumerate(self.words):
+            groups.setdefault("".join(sorted(w)), []).append(i)
+        self.sig_keys = list(groups)
+        self.sig_words = [groups[k] for k in self.sig_keys]
+        n = len(self.sig_keys)
+        self.sig_counts = np.zeros((n, 26), dtype=np.int16)
+        self.sig_mask = np.zeros(n, dtype=np.int64)
+        self.sig_len = np.zeros(n, dtype=np.int16)
+        self.sig_score = np.zeros(n, dtype=np.int32)
+        for i, k in enumerate(self.sig_keys):
+            m = 0
+            for c in k:
+                self.sig_counts[i, ord(c) - A] += 1
+                m |= 1 << (ord(c) - A)
+            self.sig_mask[i] = m
+            self.sig_len[i] = len(k)
+            self.sig_score[i] = sum(SCORES[c] for c in k)
+
+    # ---------- helpers ----------
+    def score(self, w: str) -> int:
+        return sum(SCORES.get(c, 0) for c in w)
+
+    def word_info(self, w: str, quest: str = "") -> dict:
+        info = {"w": w, "s": self.score(w), "p": self.pos_of.get(w, ""), "d": self.defs.get(w, "")}
+        if quest:
+            info["q"] = quest_ok(w, quest)
+        return info
+
+    def fitting_sigs(self, rack: np.ndarray) -> np.ndarray:
+        """Indices of signatures whose letters fit within the rack."""
+        rmask = 0
+        for i in range(26):
+            if rack[i] > 0:
+                rmask |= 1 << i
+        cand = np.nonzero((self.sig_mask & ~rmask) == 0)[0]
+        ok = (self.sig_counts[cand] <= rack).all(axis=1)
+        return cand[ok]
+
+    def allowed_words(self, sig: int, flt: Filters) -> list[str]:
+        out = []
+        for wi in self.sig_words[sig]:
+            if flt.word_ok(self.words[wi], self.pos[wi]):
+                out.append(self.words[wi])
+        return out
+
+    # ---------- single-word finder ----------
+    def find_words(self, letters: str, flt: Filters, contains: str = "", starts: str = "",
+                   ends: str = "", must: str = "", limit: int = 5000, start: str = "") -> dict:
+        rack = counts_of(letters)
+        need = counts_of(must)
+        res = []
+        for sig in self.fitting_sigs(rack):
+            if need.any() and not (self.sig_counts[sig] >= need).all():
+                continue
+            for w in self.allowed_words(sig, flt):
+                if contains and contains not in w:
+                    continue
+                if starts and not w.startswith(starts):
+                    continue
+                if ends and not w.endswith(ends):
+                    continue
+                res.append(w)
+        q = flt.quest
+        # quest words, then start-letter words, first so the limit never cuts them off
+        res.sort(key=lambda w: (not quest_ok(w, q) if q else 0, not w.startswith(start) if start else 0,
+                                -len(w), -self.score(w), w))
+        total = len(res)
+        nq = sum(quest_ok(w, q) for w in res) if q else 0
+        return {"total": total, "quest_total": nq,
+                "words": [self.word_info(w, q) for w in res[:limit]]}
+
+    # ---------- multi-word solver ----------
+    def solve(self, letters: str, flt: Filters, must_words: list[str], must_letters: str,
+              slack: int = 0, time_limit: float = 3.0, per_sort: int = 250, start: str = "") -> dict:
+        rack = counts_of(letters)
+        pinned = counts_of("".join(must_words))
+        if (pinned > rack).any():
+            short = counts_to_str(np.maximum(pinned - rack, 0))
+            return {"error": f"Pinned words need letters not in the rack: {short}"}
+        rack = rack - pinned
+        req = counts_of(must_letters)
+        allowed_left = rack - req          # max copies of each letter that may be left over
+        if (allowed_left < 0).any():
+            short = counts_to_str(np.maximum(-allowed_left, 0))
+            return {"error": f"Must-use letters not available after pinned words: {short}"}
+
+        sigs = [s for s in self.fitting_sigs(rack) if self.allowed_words(s, flt)]
+        quest = flt.quest
+        quest_sigs = frozenset(s for s in sigs if any(quest_ok(w, quest) for w in self.allowed_words(s, flt))) \
+            if quest else frozenset()
+        pinned_q = sum(quest_ok(w, quest) for w in must_words) if quest else 0
+        sigs = np.array(sigs, dtype=np.int64)
+        orders = [
+            lambda s: (-self.sig_len[s], -self.sig_score[s]),    # long words first
+            lambda s: (self.sig_len[s], -self.sig_score[s]),     # short words first
+            lambda s: (-self.sig_score[s], -self.sig_len[s]),    # high score first
+        ]
+
+        def run_passes(search: _Search, budget_total: float) -> bool:
+            t0 = time.monotonic()
+            for i, key in enumerate(orders):
+                budget = (budget_total - (time.monotonic() - t0)) / (len(orders) - i)
+                order = np.array(sorted(search.sigs.tolist(), key=key), dtype=np.int64)
+                if search.run(order, time.monotonic() + budget):
+                    return True   # exhaustive pass already found everything within the bound
+            return False
+
+        t_start = time.monotonic()
+        # Start-letter sort: pin each of the longest words starting with the letter and solve the
+        # rest, so combos built around a big word with that letter are always in the results.
+        pin_searches = []
+        if start:
+            cands = [s for s in sigs.tolist() if any(w.startswith(start) for w in self.allowed_words(s, flt))]
+            cands.sort(key=lambda s: (-self.sig_len[s], -self.sig_score[s]))
+            for s in cands[:12]:
+                rack2 = rack - self.sig_counts[s]
+                fit = (self.sig_counts[sigs] <= rack2).all(axis=1)
+                q = quest_sigs if (quest and not pinned_q and quest_sigs and s not in quest_sigs) else None
+                pin_searches.append(_Search(self, rack2, np.minimum(allowed_left, rack2), sigs[fit], slack,
+                                            quest=q, prefix=(int(s),)))
+        pin_budget = time_limit / 3 if pin_searches else 0.0
+        for i, ps in enumerate(pin_searches):
+            b = (pin_budget - (time.monotonic() - t_start)) / (len(pin_searches) - i)
+            run_passes(ps, max(b, 0.02))
+
+        # With a quest, run a quest-required search too (each has its own best leftover), so
+        # quest combos show up even when they leave more letters over than the overall best.
+        free = _Search(self, rack, allowed_left, sigs, slack)
+        searches = [free]
+        if quest and not pinned_q and quest_sigs:
+            searches.insert(0, _Search(self, rack, allowed_left, sigs, slack, quest=quest_sigs))
+        proven = False
+        for i, search in enumerate(searches):
+            budget = (time_limit - (time.monotonic() - t_start)) / (len(searches) - i)
+            done = run_passes(search, budget)
+            if search is free:
+                proven = done
+        elapsed = time.monotonic() - t_start
+
+        merged: dict[tuple, dict] = {}
+        for search in pin_searches + searches:
+            for r in search.results():
+                merged.setdefault(r["key"], r)
+        sols = list(merged.values())
+        for s in sols:
+            s["nq"] = pinned_q + sum(1 for sig in s["key"] if sig in quest_sigs)
+        quest_lefts = [s["left_n"] for s in sols if s["nq"] > 0]
+        # keep the top N under each sort so the client can re-sort locally
+        keyfns = {
+            "fewest": lambda s: (s["left_n"], s["n"], -s["score"]),
+            "most": lambda s: (s["left_n"], -s["n"], -s["score"]),
+            "score": lambda s: (s["left_n"], -s["score"], s["n"]),
+            "longest": lambda s: (s["left_n"], -s["longest"], s["n"]),
+        }
+        if quest:
+            keyfns["quest"] = lambda s: (s["nq"] == 0, s["left_n"], -s["nq"], s["n"])
+        if start:
+            # longest (then highest-scoring) word that starts with the letter, any anagram counts
+            starts_cache: dict[int, bool] = {}
+
+            def sig_starts(sig: int) -> bool:
+                if sig not in starts_cache:
+                    starts_cache[sig] = any(w.startswith(start) for w in self.allowed_words(sig, flt))
+                return starts_cache[sig]
+
+            for s in sols:
+                best = max(((int(self.sig_len[g]), int(self.sig_score[g])) for g in s["key"] if sig_starts(g)),
+                           default=(0, 0))
+                s["start_key"] = best
+            keyfns["start"] = lambda s: (-s["start_key"][0], -s["start_key"][1], s["left_n"], s["n"])
+            if quest:
+                keyfns["quest_start"] = lambda s: (s["nq"] == 0, -s["start_key"][0], -s["start_key"][1],
+                                                   s["left_n"], s["n"])
+        keep: dict[tuple, dict] = {}
+        for fn in keyfns.values():
+            for s in sorted(sols, key=fn)[:per_sort]:
+                keep[s["key"]] = s
+        pinned_info = [self.word_info(w, quest) for w in must_words]
+
+        def word_order(w: str):   # quest words, then start-letter words, then nouns (unless excluding nouns)
+            return (not quest_ok(w, quest) if quest else 0,
+                    not w.startswith(start) if start else 0,
+                    ("n" not in self.pos_of.get(w, "")) if not flt.exclude_nouns else 0)
+
+        out = []
+        for s in keep.values():
+            groups = []
+            for sig in s["key"]:
+                ws = sorted(self.allowed_words(sig, flt), key=word_order)
+                groups.append([self.word_info(w, quest) for w in ws])
+            out.append({"groups": groups, "left": s["left"], "left_n": s["left_n"], "n": s["n"],
+                        "score": s["score"], "longest": s["longest"], "nq": s["nq"]})
+        return {
+            "solutions": out,
+            "pinned": pinned_info,
+            "quest": quest,
+            "quest_possible": bool(pinned_q or quest_sigs),
+            "quest_best_left": min(quest_lefts, default=None),
+            "best_left": min((s["left_n"] for s in out), default=None),
+            "found": len(sols),
+            "proven": proven,
+            "truncated": free.truncated and not proven,
+            "elapsed": round(elapsed, 2),
+            "candidates": int(len(sigs)),
+        }
+
+
+@dataclass
+class _Search:
+    lex: Lexicon
+    rack: np.ndarray
+    allowed_left: np.ndarray
+    sigs: np.ndarray
+    slack: int
+    quest: frozenset | None = None   # if set, every solution must contain one of these sigs
+    prefix: tuple = ()               # sigs already placed (pinned by the caller), part of every key
+    cap: int = 8000            # new solutions per pass
+    best: int = 10 ** 9
+    sols: dict = field(default_factory=dict)
+    capped: bool = False
+    truncated: bool = False
+
+    def bound(self) -> int:
+        return self.best + self.slack
+
+    def run(self, order: np.ndarray, deadline: float) -> bool:
+        """One DFS pass with candidates in the given order. Returns True if it completed."""
+        self.deadline = deadline
+        self.timed_out = False
+        self.C = self.lex.sig_counts[order]
+        self.P = self.C > 0
+        self.order = order
+        self.Q = np.array([int(s) in self.quest for s in order], dtype=bool) if self.quest is not None else None
+        self.capped = False
+        self.added = 0
+        self._rec(self.rack.copy(), np.arange(len(order)), np.zeros(26, dtype=np.int16), [],
+                  self.Q is None)
+        complete = not self.timed_out and not self.capped
+        self.truncated = self.truncated or not complete
+        return complete
+
+    def _record(self, chosen: list[int], left: np.ndarray):
+        n_left = int(left.sum())
+        if n_left > self.bound():
+            return
+        key = tuple(sorted([*self.prefix, *(int(self.order[r]) for r in chosen)]))
+        if key in self.sols:
+            return
+        if n_left < self.best:
+            self.best = n_left
+            b = self.bound()
+            self.sols = {k: v for k, v in self.sols.items() if v[1] <= b}
+        self.sols[key] = (counts_to_str(left), n_left)
+        self.added += 1
+        if self.added >= self.cap:
+            self.capped = True
+
+    def _rec(self, R: np.ndarray, idx: np.ndarray, left: np.ndarray, chosen: list[int], has_q: bool):
+        if self.timed_out or self.capped:
+            return
+        if time.monotonic() > self.deadline:
+            self.timed_out = True
+            return
+        # quest still unmet and no quest word left to pick: dead end
+        if not has_q and not self.Q[idx].any():
+            return
+        # letters no remaining candidate can cover are forced leftovers
+        if len(idx):
+            cover = self.P[idx].any(axis=0)
+        else:
+            cover = np.zeros(26, dtype=bool)
+        forced = np.where(cover, 0, R).astype(np.int16)
+        if forced.any():
+            left = left + forced
+            if (left > self.allowed_left).any():
+                return
+            R = R - forced
+        if int(left.sum()) > self.bound():
+            return
+        if not R.any():
+            if has_q:
+                self._record(chosen, left)
+            return
+        # branch on the remaining letter with the fewest candidate words
+        Pi = self.P[idx]
+        counts = Pi.sum(axis=0)
+        present = np.nonzero(R > 0)[0]
+        L = int(present[np.argmin(counts[present])])
+        has_L = Pi[:, L]
+        Ci = self.C[idx]
+        excluded = np.zeros(len(idx), dtype=bool)
+        for pos in np.nonzero(has_L)[0]:
+            row = int(idx[pos])
+            R2 = R - self.C[row]
+            keep = ~excluded & (Ci <= R2).all(axis=1)
+            chosen.append(row)
+            self._rec(R2, idx[keep], left, chosen, has_q or bool(self.Q[row]))
+            chosen.pop()
+            if self.timed_out or self.capped:
+                return
+            excluded[pos] = True   # later branches never use this word: no duplicate multisets
+        # or: leave every remaining copy of L unused (and never use an L-word below here)
+        nL = R[L]
+        if left[L] + nL <= self.allowed_left[L] and int(left.sum()) + int(nL) <= self.bound():
+            R2 = R.copy()
+            R2[L] = 0
+            left2 = left.copy()
+            left2[L] += nL
+            keep = ~has_L
+            self._rec(R2, idx[keep], left2, chosen, has_q)
+
+    def results(self) -> list[dict]:
+        out = []
+        b = self.bound()
+        for key, (left, n_left) in self.sols.items():
+            if n_left > b:
+                continue
+            out.append({
+                "key": key, "left": left, "left_n": n_left, "n": len(key),
+                "score": int(sum(int(self.lex.sig_score[s]) for s in key)),
+                "longest": int(max((self.lex.sig_len[s] for s in key), default=0)),
+            })
+        return out

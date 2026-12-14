@@ -1,0 +1,7 @@
+# copyrighted word lists: downloaded at build time by tools/fetch_lists.py
+data/*
+!data/enable.txt
+# runtime state (blocked words)
+state/
+__pycache__/
+*.pyc

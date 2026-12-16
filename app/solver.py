@@ -50,6 +50,17 @@ def quest_ok(word: str, quest: str) -> bool:
     return False
 
 
+# Level restrictions: unlike quests, every word must satisfy all the active ones.
+RESTRICTIONS = {
+    "twice": lambda w: len(set(w)) < len(w),             # some letter appears at least twice, anywhere
+    "over1": lambda w: any(SCORES[c] > 1 for c in w),    # some letter is worth more than 1 point
+}
+
+
+def restrictions_ok(word: str, restrict: tuple[str, ...]) -> bool:
+    return all(RESTRICTIONS[r](word) for r in restrict)
+
+
 @dataclass
 class Filters:
     min_len: int = MIN_LEN
@@ -58,6 +69,7 @@ class Filters:
     exclude_nouns: bool = False
     blocked: frozenset = frozenset()   # words the game rejects
     quest: str = ""              # key of QUESTS, or "" for none
+    restrict: tuple[str, ...] = ()     # keys of RESTRICTIONS; all must hold
 
     def word_ok(self, word: str, pos: str) -> bool:
         if word in self.blocked:
@@ -73,7 +85,7 @@ class Filters:
                 return False
         elif self.include_pos and not any(p in pos for p in self.include_pos):
             return False
-        return True
+        return restrictions_ok(word, self.restrict)
 
 
 class Lexicon:

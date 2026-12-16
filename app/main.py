@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from solver import MIN_LEN, QUESTS, Filters, Lexicon, letters_only
+from solver import MIN_LEN, QUESTS, RESTRICTIONS, Filters, Lexicon, letters_only, restrictions_ok
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LISTS_DIR = os.environ.get("LISTS_DIR", os.path.join(HERE, "lists"))
@@ -70,11 +70,13 @@ app = FastAPI(title="Babble Helper")
 app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
 
 
-def make_filters(min_len: int, max_len: int, pos: str, exclude_nouns: bool, quest: str = "") -> Filters:
+def make_filters(min_len: int, max_len: int, pos: str, exclude_nouns: bool, quest: str = "",
+                 restrict: str = "") -> Filters:
     return Filters(min_len=max(MIN_LEN, min_len), max_len=min(15, max_len),
                    include_pos="".join(c for c in pos if c in "nvarx"),
                    exclude_nouns=exclude_nouns, blocked=blocked(),
-                   quest=quest if quest in QUESTS else "")
+                   quest=quest if quest in QUESTS else "",
+                   restrict=tuple(r for r in RESTRICTIONS if r in restrict.split(",")))
 
 
 @app.get("/")
@@ -95,10 +97,11 @@ def dicts():
 @app.get("/api/words")
 def words(letters: str, dict: str = DEFAULT_DICT, min_len: int = MIN_LEN, max_len: int = 15, pos: str = "",
           exclude_nouns: bool = False, contains: str = "", starts: str = "", ends: str = "",
-          must: str = "", quest: str = "", start: str = "", limit: int = Query(3000, le=10000)):
+          must: str = "", quest: str = "", restrict: str = "", start: str = "",
+          limit: int = Query(3000, le=10000)):
     lex = get_lex(dict)
     letters = letters_only(letters)[:MAX_RACK]
-    flt = make_filters(min_len, max_len, pos, exclude_nouns, quest)
+    flt = make_filters(min_len, max_len, pos, exclude_nouns, quest, restrict)
     return lex.find_words(letters, flt, letters_only(contains), letters_only(starts),
                           letters_only(ends), letters_only(must), limit, letters_only(start)[:1])
 
@@ -113,7 +116,8 @@ class SolveReq(BaseModel):
     pos: str = ""
     exclude_nouns: bool = False
     quest: str = ""
-    start: str = ""          # sort letter: rank combos by their best word starting with it
+    restrict: str = ""       # comma-separated level restrictions
+    start: str = ""        # sort letter: rank combos by their best word starting with it
     slack: int = Field(0, ge=0, le=3)
     time_limit: float = Field(3.0, ge=0.5, le=15.0)
 
@@ -122,10 +126,13 @@ class SolveReq(BaseModel):
 def solve(req: SolveReq):
     lex = get_lex(req.dict)
     letters = letters_only(req.letters)[:MAX_RACK]
-    flt = make_filters(req.min_len, req.max_len, req.pos, req.exclude_nouns, req.quest)
+    flt = make_filters(req.min_len, req.max_len, req.pos, req.exclude_nouns, req.quest, req.restrict)
     must_words = [w for w in (letters_only(x) for x in req.must_words) if w]
-    return lex.solve(letters, flt, must_words, letters_only(req.must_letters),
-                     slack=req.slack, time_limit=req.time_limit, start=letters_only(req.start)[:1])
+    res = lex.solve(letters, flt, must_words, letters_only(req.must_letters),
+                    slack=req.slack, time_limit=req.time_limit, start=letters_only(req.start)[:1])
+    # pinned words are always kept, so flag any that break a level restriction
+    res["pinned_restricted"] = [w for w in must_words if not restrictions_ok(w, flt.restrict)]
+    return res
 
 
 @app.get("/api/check")

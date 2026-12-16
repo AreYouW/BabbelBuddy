@@ -67,6 +67,14 @@
         <small class="hint">★ quest words and combos containing them are listed first; everything else still shows below.</small>
       </div>
       <div class="field">
+        <span class="lbl">Level restrictions</span>
+        <div class="chips">
+          <label class="chip"><input type="checkbox" data-restrict="twice"> same letter twice</label>
+          <label class="chip"><input type="checkbox" data-restrict="over1"> has a letter worth 2+ points</label>
+        </div>
+        <small class="hint">Every word must meet all the ticked rules; words that don't are hidden.</small>
+      </div>
+      <div class="field">
         <span class="lbl">Length</span>
         <div class="inline">
           <input id="min_len" type="number" min="3" max="15" value="3"> to

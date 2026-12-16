@@ -20,7 +20,8 @@ function el(tag, cls, text) {
 // ---------- persisted settings ----------
 const FIELDS = ["dict", "quest", "letters", "min_len", "max_len", "must_letters", "must_words", "slack", "time_limit", "starts", "contains", "ends"];
 function save() {
-  const s = {tab, solveSort, findSort, startLetter, pos: chipsPos(), exclude_nouns: $("#exclude_nouns").checked};
+  const s = {tab, solveSort, findSort, startLetter, pos: chipsPos(), restrict: restrictions(),
+             exclude_nouns: $("#exclude_nouns").checked};
   FIELDS.forEach(f => s[f] = $("#" + f).value);
   localStorage.setItem("babble", JSON.stringify(s));
 }
@@ -30,6 +31,7 @@ function load() {
   if (+$("#min_len").value < 3) $("#min_len").value = 3;   // older saved settings allowed 2
   $$(".chips input[value]").forEach(c => c.checked = (s.pos || "").includes(c.value));
   $("#exclude_nouns").checked = !!s.exclude_nouns;
+  $$("[data-restrict]").forEach(c => c.checked = (s.restrict || "").split(",").includes(c.dataset.restrict));
   if (s.solveSort) solveSort = s.solveSort;
   if (s.findSort) findSort = s.findSort;
   startLetter = clean(s.startLetter).slice(0, 1);
@@ -42,11 +44,12 @@ function load() {
 
 // ---------- filters ----------
 function chipsPos() { return $$(".chips input[value]:checked").map(c => c.value).join(""); }
+function restrictions() { return $$("[data-restrict]:checked").map(c => c.dataset.restrict).join(","); }
 function filterParams() {
   return {
     min_len: Math.max(3, +$("#min_len").value || 3), max_len: +$("#max_len").value || 15,
     pos: chipsPos(), exclude_nouns: $("#exclude_nouns").checked, dict: $("#dict").value,
-    quest: $("#quest").value,
+    quest: $("#quest").value, restrict: restrictions(),
   };
 }
 function syncQuestSort() {
@@ -55,6 +58,7 @@ function syncQuestSort() {
   if (!on && solveSort === "quest") { solveSort = "fewest"; markSorts(); }
 }
 $("#quest").addEventListener("change", () => { syncQuestSort(); save(); if (clean($("#letters").value)) go(); });
+$$("[data-restrict]").forEach(c => c.addEventListener("change", () => { save(); if (clean($("#letters").value)) go(); }));
 $$(".preset").forEach(b => b.onclick = () => {
   const p = b.dataset.preset;
   const want = p === "nouns" ? "n" : p === "mods" ? "ar" : "";
@@ -171,6 +175,8 @@ function renderSolutions() {
     st.append(line);
   }
 
+  if (d.pinned_restricted?.length)
+    st.append(el("div", null, `Pinned, but breaks a level restriction: ${d.pinned_restricted.join(", ")}`));
   if (solveSort === "start" && startLetter && !d.solutions.some(s => startKey(s)[0] > 0))
     st.append(el("div", null, `No combo has a word starting with ${startLetter}.`));
 
@@ -410,6 +416,7 @@ $("#clear").onclick = () => {
 $("#reset-filters").onclick = () => {
   $$(".chips input[value]").forEach(c => c.checked = false);
   $("#exclude_nouns").checked = false;
+  $$("[data-restrict]").forEach(c => c.checked = false);
   $("#min_len").value = 3; $("#max_len").value = 15;
   $("#slack").value = "0"; $("#time_limit").value = "3"; $("#quest").value = "";
   syncQuestSort();

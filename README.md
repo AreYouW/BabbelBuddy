@@ -15,6 +15,7 @@ A self-hosted word finder and multi-word solver for **Towers of Babble**. Enter 
 - **Word finder.** Lists every single word your letters can make, with starts/contains/ends filters.
 - **Word types.** "Nouns" and "Modifiers" presets: nouns build towers, modifiers buff them without adding a tower. "Nouns" means *pure* nouns: the game treats a word that can also be a verb, adjective, etc. as a modifier, so those are left out. Tags come from the Scrabble lists plus WordNet, so they're approximate.
 - **Quests.** Palindrome, 3+ or 4+ of one letter, Y is the only vowel, double pair, book end, vowel heavy. Quest words (★) and combos containing them sort to the top.
+- **Level restrictions.** For levels that limit which words you can play: every word must use the same letter twice, or must contain a letter worth more than 1 point. Words that break a ticked rule are hidden.
 - **Dictionaries.** NWL2023 (default), TWL2016, Collins CSW21, OSPD5, ENABLE, Words With Friends. A **word check** shows which lists contain a word.
 - **Blocklist.** "Game rejects this" hides a word from all results, and the list persists across restarts.
 - Clicking any word shows its definition, score and anagrams. Words are 3 to 15 letters, as in the game.

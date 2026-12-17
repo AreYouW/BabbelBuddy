@@ -118,7 +118,8 @@ class SolveReq(BaseModel):
     quest: str = ""
     restrict: str = ""       # comma-separated level restrictions
     start: str = ""        # sort letter: rank combos by their best word starting with it
-    sort: str = ""           # "best" or "vowels": search specially for that sort
+    sort: str = ""           # "best" or "vowels" (any sort if loose): search specially for it
+    loose: bool = False      # rank by the sort first, leftovers second
     slack: int = Field(0, ge=0, le=3)
     time_limit: float = Field(3.0, ge=0.5, le=15.0)
 
@@ -131,7 +132,7 @@ def solve(req: SolveReq):
     must_words = [w for w in (letters_only(x) for x in req.must_words) if w]
     res = lex.solve(letters, flt, must_words, letters_only(req.must_letters),
                     slack=req.slack, time_limit=req.time_limit, start=letters_only(req.start)[:1],
-                    sort=req.sort)
+                    sort=req.sort, loose=req.loose)
     # pinned words are always kept, so flag any that break a level restriction
     res["pinned_restricted"] = [w for w in must_words if not restrictions_ok(w, flt.restrict)]
     return res

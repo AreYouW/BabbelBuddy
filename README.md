@@ -10,6 +10,7 @@ A self-hosted word finder and multi-word solver for **Towers of Babble**. Enter 
 
 - **Solver.** Finds combinations of words that use up your whole rack, or leave as few letters as possible. It handles long racks (tested up to 60+ letters), and the search is time-boxed (1.5 to 12 s).
   - Sort by fewest words, most words, best word (highest-scoring single word), longest word, starting vowels (most words that start with A, E, I, O or U), or **starts with a letter** (puts combos with the longest word starting with that letter first).
+  - **Allow leftovers** ranks combos by the chosen sort first, even if that leaves letters unused. When it's off, fewest leftovers always comes first (except for "starts with").
   - **Pinned words** go into every combo. **Must-use letters** can't be left over.
   - **Near-misses** shows combos with 1 to 3 more letters left over than the best.
 - **Word finder.** Lists every single word your letters can make, with starts/contains/ends filters.

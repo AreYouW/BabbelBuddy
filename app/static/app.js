@@ -21,7 +21,7 @@ function el(tag, cls, text) {
 // ---------- persisted settings ----------
 const FIELDS = ["dict", "quest", "letters", "min_len", "max_len", "must_letters", "must_words", "slack", "time_limit", "starts", "contains", "ends"];
 function save() {
-  const s = {tab, solveSort, findSort, startLetter, pos: chipsPos(), restrict: restrictions(),
+  const s = {tab, solveSort, findSort, startLetter, pos: chipsPos(), restrict: restrictions(), loose: $("#loose").checked,
              exclude_nouns: $("#exclude_nouns").checked};
   FIELDS.forEach(f => s[f] = $("#" + f).value);
   localStorage.setItem("babble", JSON.stringify(s));
@@ -34,6 +34,7 @@ function load() {
   $("#exclude_nouns").checked = !!s.exclude_nouns;
   $$("[data-restrict]").forEach(c => c.checked = (s.restrict || "").split(",").includes(c.dataset.restrict));
   if (s.solveSort) solveSort = s.solveSort === "score" ? "best" : s.solveSort;   // "Top score" became "Best word"
+  $("#loose").checked = !!s.loose;
   if (s.findSort) findSort = s.findSort;
   startLetter = clean(s.startLetter).slice(0, 1);
   $$(".start-letter").forEach(i => i.value = startLetter);
@@ -105,6 +106,17 @@ $$("input").forEach(i => {
   if (!i.closest(".tools")) i.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
 });
 
+// The parts of a solve request that depend on the sort. Plain sorts share one search;
+// best/vowels/start, and every sort when leftovers are allowed, get their own.
+function sortReq() {
+  const loose = $("#loose").checked;
+  return {
+    start: solveSort === "start" ? startLetter : "",
+    sort: solveSort !== "start" && (loose || ["best", "vowels"].includes(solveSort)) ? solveSort : "",
+    loose,
+  };
+}
+let solveSeq = 0, lastReq = null;   // newest search sent; older replies are ignored
 async function solve() {
   const letters = clean($("#letters").value);
   if (!letters) return;
@@ -113,30 +125,38 @@ async function solve() {
     must_letters: clean($("#must_letters").value),
     must_words: $("#must_words").value.split(/[\s,;]+/).map(clean).filter(Boolean),
     slack: +$("#slack").value, time_limit: +$("#time_limit").value,
-    start: solveSort === "start" ? startLetter : "",
-    sort: ["best", "vowels"].includes(solveSort) ? solveSort : "",
+    ...sortReq(),
   };
   const st = $("#solve-status");
   st.textContent = `Searching (up to ${body.time_limit}s)…`;
   $("#go").disabled = true;
+  const seq = ++solveSeq;
+  lastReq = {start: body.start, sort: body.sort, loose: body.loose};
+  let data;
   try {
     const r = await fetch("/api/solve", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-    solveData = await r.json();
-    solveData.startReq = body.start;
-    solveData.sortReq = body.sort;
-  } catch (e) { solveData = {error: String(e)}; }
+    data = await r.json();
+    data.loose = body.loose;
+  } catch (e) { data = {error: String(e)}; }
+  if (seq !== solveSeq) return;
+  solveData = data;
   $("#go").disabled = false;
   shown = PAGE;
   renderSolutions();
 }
 
+// Leftovers rank first, or, with "allow leftovers", only break ties in the chosen sort.
+const ranked = (metric, ties) => (a, b) =>
+  ($("#loose").checked ? metric(a, b) || a.left_n - b.left_n : a.left_n - b.left_n || metric(a, b)) || ties(a, b);
+const byN = (a, b) => a.n - b.n, byScore = (a, b) => b.score - a.score;
 const SORTERS = {
-  fewest: (a, b) => a.left_n - b.left_n || a.n - b.n || b.score - a.score,
-  most: (a, b) => a.left_n - b.left_n || b.n - a.n || b.score - a.score,
-  best: (a, b) => b.best - a.best || a.left_n - b.left_n || b.score - a.score || a.n - b.n,
-  vowels: (a, b) => a.left_n - b.left_n || b.nv - a.nv || b.score - a.score || a.n - b.n,
-  longest: (a, b) => a.left_n - b.left_n || b.longest - a.longest || a.n - b.n,
-  quest: (a, b) => a.left_n - b.left_n || (b.nq || 0) - (a.nq || 0) || a.n - b.n,
+  fewest: ranked(byN, byScore),
+  most: ranked((a, b) => b.n - a.n, byScore),
+  best: ranked((a, b) => b.best - a.best, (a, b) => byScore(a, b) || byN(a, b)),
+  vowels: ranked((a, b) => b.nv - a.nv, (a, b) => byScore(a, b) || byN(a, b)),
+  longest: ranked((a, b) => b.longest - a.longest, byN),
+  quest: ranked((a, b) => (b.nq || 0) - (a.nq || 0), byN),
+  // the start letter always outranks leftovers
   start: (a, b) => {
     if (!startLetter) return SORTERS.fewest(a, b);
     const ka = startKey(a), kb = startKey(b);
@@ -167,9 +187,10 @@ function renderSolutions() {
   st.replaceChildren();
   const best = d.best_left;
   const optimal = d.proven || best === 0;
-  st.append(el("b", null, best === 0 ? "All letters used! " : `Best: ${best} letter${best === 1 ? "" : "s"} left over `),
-            el("span", optimal ? "ok" : null, optimal ? "(optimal) " : "(best found, search not exhaustive) "),
-            `· ${d.found.toLocaleString()} combos found in ${d.elapsed}s` + (d.truncated && !optimal ? " · try a longer search time" : ""));
+  if (d.loose) st.append(el("b", null, "Leftovers allowed "), `(fewest possible here: ${best}) `);
+  else st.append(el("b", null, best === 0 ? "All letters used! " : `Best: ${best} letter${best === 1 ? "" : "s"} left over `),
+                 el("span", optimal ? "ok" : null, optimal ? "(optimal) " : "(best found, search not exhaustive) "));
+  st.append(`· ${d.found.toLocaleString()} combos found in ${d.elapsed}s` + (d.truncated && !optimal ? " · try a longer search time" : ""));
   if (d.quest) {
     const q = $("#quest").selectedOptions[0]?.textContent.replace(/\s*\(.*\)$/, "") || "quest";
     const line = el("div");
@@ -246,6 +267,7 @@ function wordChip(info, alts, pinned = false) {
 
 $("#more").onclick = () => { shown += PAGE; renderSolutions(); };
 $$(".sort").forEach(b => b.onclick = () => { solveSort = b.dataset.sort; afterSortChange(b); });
+$("#loose").addEventListener("change", e => afterSortChange(e.target));
 $$(".fsort").forEach(b => b.onclick = () => { findSort = b.dataset.sort; afterSortChange(b); });
 
 // Re-render, or re-run the search when the server must search for this sort or rank by a new
@@ -255,8 +277,9 @@ function afterSortChange(src) {
   const inSolve = !!src.closest("#solve-out");
   if (inSolve) {
     if (solveSort === "start" && !startLetter) src.closest(".sorts").querySelector(".start-letter").focus();
-    const stale = solveSort === "start" ? solveData?.startReq !== startLetter
-      : ["best", "vowels"].includes(solveSort) && solveData?.sortReq !== solveSort;
+    const want = sortReq(), had = lastReq;
+    const stale = had && (want.loose !== had.loose || (want.start && want.start !== had.start) ||
+                          (want.sort && want.sort !== had.sort));
     if (solveData && !solveData.error && stale) solve();
     else renderSolutions();
   } else {

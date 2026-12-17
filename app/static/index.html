@@ -147,8 +147,9 @@
         <span class="lbl">Sort</span>
         <button class="sort active" data-sort="fewest">Fewest words</button>
         <button class="sort" data-sort="most">Most words</button>
-        <button class="sort" data-sort="score">Top score</button>
+        <button class="sort" data-sort="best" title="Combos with the highest-scoring single word first">Best word</button>
         <button class="sort" data-sort="longest">Longest word</button>
+        <button class="sort" data-sort="vowels" title="Combos with the most words starting with A, E, I, O or U first">Starting vowels</button>
         <button class="sort hidden" data-sort="quest" id="sort-quest">Most ★ quest words</button>
         <span class="startsort"><button class="sort" data-sort="start">Starts with</button><input class="start-letter" maxlength="1" placeholder="?" autocomplete="off" title="Letter: combos with the longest word starting with it come first"></span>
       </div>
@@ -165,6 +166,7 @@
         <button class="fsort active" data-sort="len">Length</button>
         <button class="fsort" data-sort="score">Score</button>
         <button class="fsort" data-sort="alpha">A–Z</button>
+        <button class="fsort" data-sort="vowels" title="Words starting with A, E, I, O or U first">Starting vowels</button>
         <span class="startsort"><button class="fsort" data-sort="start">Starts with</button><input class="start-letter" maxlength="1" placeholder="?" autocomplete="off" title="Letter: longest words starting with it come first"></span>
       </div>
     </div>

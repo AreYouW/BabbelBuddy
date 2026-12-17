@@ -4,6 +4,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const SCORES = {A:1,B:3,C:3,D:2,E:1,F:4,G:2,H:4,I:1,J:8,K:5,L:1,M:3,N:1,O:1,P:3,Q:10,R:1,S:1,T:1,U:1,V:4,W:4,X:8,Y:4,Z:10};
 const POS_NAMES = {n: "noun", v: "verb", a: "adj", r: "adv", x: "other"};
 const PAGE = 50;
+const VOWELS = "AEIOU";
 
 let tab = "solve", solveData = null, solveSort = "fewest", shown = PAGE;
 let findData = null, findSort = "len";
@@ -32,7 +33,7 @@ function load() {
   $$(".chips input[value]").forEach(c => c.checked = (s.pos || "").includes(c.value));
   $("#exclude_nouns").checked = !!s.exclude_nouns;
   $$("[data-restrict]").forEach(c => c.checked = (s.restrict || "").split(",").includes(c.dataset.restrict));
-  if (s.solveSort) solveSort = s.solveSort;
+  if (s.solveSort) solveSort = s.solveSort === "score" ? "best" : s.solveSort;   // "Top score" became "Best word"
   if (s.findSort) findSort = s.findSort;
   startLetter = clean(s.startLetter).slice(0, 1);
   $$(".start-letter").forEach(i => i.value = startLetter);
@@ -113,6 +114,7 @@ async function solve() {
     must_words: $("#must_words").value.split(/[\s,;]+/).map(clean).filter(Boolean),
     slack: +$("#slack").value, time_limit: +$("#time_limit").value,
     start: solveSort === "start" ? startLetter : "",
+    sort: ["best", "vowels"].includes(solveSort) ? solveSort : "",
   };
   const st = $("#solve-status");
   st.textContent = `Searching (up to ${body.time_limit}s)…`;
@@ -121,6 +123,7 @@ async function solve() {
     const r = await fetch("/api/solve", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     solveData = await r.json();
     solveData.startReq = body.start;
+    solveData.sortReq = body.sort;
   } catch (e) { solveData = {error: String(e)}; }
   $("#go").disabled = false;
   shown = PAGE;
@@ -130,7 +133,8 @@ async function solve() {
 const SORTERS = {
   fewest: (a, b) => a.left_n - b.left_n || a.n - b.n || b.score - a.score,
   most: (a, b) => a.left_n - b.left_n || b.n - a.n || b.score - a.score,
-  score: (a, b) => a.left_n - b.left_n || b.score - a.score || a.n - b.n,
+  best: (a, b) => b.best - a.best || a.left_n - b.left_n || b.score - a.score || a.n - b.n,
+  vowels: (a, b) => a.left_n - b.left_n || b.nv - a.nv || b.score - a.score || a.n - b.n,
   longest: (a, b) => a.left_n - b.left_n || b.longest - a.longest || a.n - b.n,
   quest: (a, b) => a.left_n - b.left_n || (b.nq || 0) - (a.nq || 0) || a.n - b.n,
   start: (a, b) => {
@@ -179,6 +183,8 @@ function renderSolutions() {
     st.append(el("div", null, `Pinned, but breaks a level restriction: ${d.pinned_restricted.join(", ")}`));
   if (solveSort === "start" && startLetter && !d.solutions.some(s => startKey(s)[0] > 0))
     st.append(el("div", null, `No combo has a word starting with ${startLetter}.`));
+  if (solveSort === "vowels" && !d.solutions.some(s => s.nv > 0))
+    st.append(el("div", null, "No combo has a word starting with a vowel."));
 
   const sols = [...d.solutions];
   // sort words within each solution longest first
@@ -201,11 +207,11 @@ function solutionRow(s, i, pinned) {
   const row = el("div", "sol");
   row.append(el("span", "rank", "#" + (i + 1)));
   for (const p of pinned) row.append(wordChip(p, [p], true));
-  const L = solveSort === "start" ? startLetter : "";
+  const L = solveSort === "start" ? startLetter : solveSort === "vowels" ? VOWELS : "";
   for (const g of s.groups) {
-    const shownWord = (L && !g[0].q && g.find(x => x.w.startsWith(L))) || g[0];
+    const shownWord = (L && !g[0].q && g.find(x => L.includes(x.w[0]))) || g[0];
     const chip = wordChip(shownWord, g);
-    if (L && shownWord.w.startsWith(L)) chip.classList.add("startw");
+    if (L ? L.includes(shownWord.w[0]) : solveSort === "best" && shownWord.s === s.best) chip.classList.add("startw");
     row.append(chip);
   }
   if (s.left_n) {
@@ -214,6 +220,8 @@ function solutionRow(s, i, pinned) {
     row.append(lo);
   }
   row.append(el("span", "meta", `${s.n + pinned.length} words · ${s.score} pts · longest ${s.longest}` +
+                                (solveSort === "best" ? ` · best word ${s.best} pts` : "") +
+                                (solveSort === "vowels" ? ` · ${s.nv} start with a vowel` : "") +
                                 (solveData.quest ? ` · ${s.nq} ★` : "")));
   return row;
 }
@@ -240,18 +248,20 @@ $("#more").onclick = () => { shown += PAGE; renderSolutions(); };
 $$(".sort").forEach(b => b.onclick = () => { solveSort = b.dataset.sort; afterSortChange(b); });
 $$(".fsort").forEach(b => b.onclick = () => { findSort = b.dataset.sort; afterSortChange(b); });
 
-// Re-render, or re-run the search when the server must rank by a new start letter
-// (it only sends the top combos/words per sort).
+// Re-render, or re-run the search when the server must search for this sort or rank by a new
+// start letter (it only sends the top combos/words per sort).
 function afterSortChange(src) {
   markSorts(); save();
   const inSolve = !!src.closest("#solve-out");
   if (inSolve) {
     if (solveSort === "start" && !startLetter) src.closest(".sorts").querySelector(".start-letter").focus();
-    if (solveData && !solveData.error && solveSort === "start" && solveData.startReq !== startLetter) solve();
+    const stale = solveSort === "start" ? solveData?.startReq !== startLetter
+      : ["best", "vowels"].includes(solveSort) && solveData?.sortReq !== solveSort;
+    if (solveData && !solveData.error && stale) solve();
     else renderSolutions();
   } else {
     if (findSort === "start" && !startLetter) src.closest(".sorts").querySelector(".start-letter").focus();
-    if (findData && !findData.error && findSort === "start" && findData.startReq !== startLetter) find();
+    if (findData && !findData.error && findStart() && findData.startReq !== findStart()) find();
     else renderWords();
   }
 }
@@ -269,13 +279,15 @@ function markSorts() {
 }
 
 // ---------- word finder ----------
+// first letters the current finder sort puts on top ("" = none)
+function findStart() { return findSort === "start" ? startLetter : findSort === "vowels" ? VOWELS : ""; }
 async function find() {
   const letters = clean($("#letters").value);
   if (!letters) return;
   const f = filterParams();
   const q = new URLSearchParams({letters, ...f, must: clean($("#must_letters").value),
     starts: clean($("#starts").value), contains: clean($("#contains").value), ends: clean($("#ends").value),
-    start: findSort === "start" ? startLetter : ""});
+    start: findStart()});
   $("#find-status").textContent = "Searching…";
   try {
     findData = await (await fetch("/api/words?" + q)).json();
@@ -303,21 +315,23 @@ function renderWords() {
     out.append(g);
     words = words.filter(w => !w.q);
   }
-  if (findSort === "start" && startLetter) {
-    const sw = words.filter(w => w.w.startsWith(startLetter))
+  const first = findStart();
+  if (first) {
+    const what = findSort === "vowels" ? "a vowel" : startLetter;
+    const sw = words.filter(w => first.includes(w.w[0]))
       .sort((a, b) => b.w.length - a.w.length || b.s - a.s);
     const g = el("div", "len-group start-group");
-    g.append(el("h3", null, `Starts with ${startLetter} (${sw.length})`));
+    g.append(el("h3", null, `Starts with ${what} (${sw.length})`));
     const l = el("div", "list");
     if (sw.length) sw.forEach(w => l.append(finderChip(w)));
-    else l.append(el("span", "hint", `No words starting with ${startLetter} from these letters.`));
+    else l.append(el("span", "hint", `No words starting with ${what} from these letters.`));
     g.append(l);
     out.append(g);
-    words = words.filter(w => !w.w.startsWith(startLetter));
+    words = words.filter(w => !first.includes(w.w[0]));
   }
   if (findSort === "alpha") words.sort((a, b) => a.w.localeCompare(b.w));
   else if (findSort === "score") words.sort((a, b) => b.s - a.s || b.w.length - a.w.length);
-  if (findSort === "len" || findSort === "start") {
+  if (["len", "start", "vowels"].includes(findSort)) {
     const groups = new Map();
     words.forEach(w => { if (!groups.has(w.w.length)) groups.set(w.w.length, []); groups.get(w.w.length).push(w); });
     for (const [len, ws] of groups) {

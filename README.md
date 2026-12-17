@@ -9,7 +9,7 @@ A self-hosted word finder and multi-word solver for **Towers of Babble**. Enter 
 ## Features
 
 - **Solver.** Finds combinations of words that use up your whole rack, or leave as few letters as possible. It handles long racks (tested up to 60+ letters), and the search is time-boxed (1.5 to 12 s).
-  - Sort by fewest words, most words, top score, longest word, or **starts with a letter** (puts combos with the longest word starting with that letter first).
+  - Sort by fewest words, most words, best word (highest-scoring single word), longest word, starting vowels (most words that start with A, E, I, O or U), or **starts with a letter** (puts combos with the longest word starting with that letter first).
   - **Pinned words** go into every combo. **Must-use letters** can't be left over.
   - **Near-misses** shows combos with 1 to 3 more letters left over than the best.
 - **Word finder.** Lists every single word your letters can make, with starts/contains/ends filters.
@@ -68,7 +68,7 @@ We don't know exactly which list the game uses. If it rejects a word the helper 
 
 ## How the solver works
 
-`app/solver.py` treats the rack as an exact-cover problem over anagram groups. At each step it branches on the rarest remaining letter: it either uses a word containing that letter or leaves the letter over. Branches are partitioned so that no multiset of words is explored twice, and any branch that can't beat the best leftover found so far is pruned. Several passes with different candidate orders (long-first, short-first, score-first) give the different sorts good options. Quest and start-letter searches get their own passes.
+`app/solver.py` treats the rack as an exact-cover problem over anagram groups. At each step it branches on the rarest remaining letter: it either uses a word containing that letter or leaves the letter over. Branches are partitioned so that no multiset of words is explored twice, and any branch that can't beat the best leftover found so far is pruned. Several passes with different candidate orders (long-first, short-first, score-first) give the different sorts good options. Quest, best-word, starting-vowel and start-letter searches get their own passes.
 
 API: `GET /api/words`, `POST /api/solve`, `GET /api/check`, `GET/POST/DELETE /api/blocked`, `GET /api/dicts`.
 

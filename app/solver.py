@@ -1,6 +1,7 @@
 """Word finding and multi-word rack solving over a POS-tagged word list."""
 from __future__ import annotations
 
+import random
 import time
 from dataclasses import dataclass, field
 
@@ -10,6 +11,7 @@ A = ord("A")
 SCORES = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
                   [1, 3, 3, 2, 1, 4, 2, 4, 1, 8, 5, 1, 3, 1, 1, 3, 10, 1, 1, 1, 1, 4, 4, 8, 4, 10]))
 POS_ORDER = "nvarx"
+VOWELS = "AEIOU"
 
 
 def letters_only(s: str) -> str:
@@ -165,8 +167,9 @@ class Lexicon:
                     continue
                 res.append(w)
         q = flt.quest
-        # quest words, then start-letter words, first so the limit never cuts them off
-        res.sort(key=lambda w: (not quest_ok(w, q) if q else 0, not w.startswith(start) if start else 0,
+        # quest words, then words starting with one of the `start` letters, first so the limit
+        # never cuts them off
+        res.sort(key=lambda w: (not quest_ok(w, q) if q else 0, w[0] not in start if start else 0,
                                 -len(w), -self.score(w), w))
         total = len(res)
         nq = sum(quest_ok(w, q) for w in res) if q else 0
@@ -175,7 +178,9 @@ class Lexicon:
 
     # ---------- multi-word solver ----------
     def solve(self, letters: str, flt: Filters, must_words: list[str], must_letters: str,
-              slack: int = 0, time_limit: float = 3.0, per_sort: int = 250, start: str = "") -> dict:
+              slack: int = 0, time_limit: float = 3.0, per_sort: int = 250, start: str = "",
+              sort: str = "") -> dict:
+        """`start` (a letter) and `sort` ("best" or "vowels") add searches aimed at that sort."""
         rack = counts_of(letters)
         pinned = counts_of("".join(must_words))
         if (pinned > rack).any():
@@ -193,6 +198,7 @@ class Lexicon:
         quest_sigs = frozenset(s for s in sigs if any(quest_ok(w, quest) for w in self.allowed_words(s, flt))) \
             if quest else frozenset()
         pinned_q = sum(quest_ok(w, quest) for w in must_words) if quest else 0
+        vowel_sigs = frozenset(s for s in sigs if any(w[0] in VOWELS for w in self.allowed_words(s, flt)))
         sigs = np.array(sigs, dtype=np.int64)
         orders = [
             lambda s: (-self.sig_len[s], -self.sig_score[s]),    # long words first
@@ -200,7 +206,11 @@ class Lexicon:
             lambda s: (-self.sig_score[s], -self.sig_len[s]),    # high score first
         ]
 
-        def run_passes(search: _Search, budget_total: float) -> bool:
+        def vowel_order(seed: int):   # short vowel-start words first, shuffled
+            rnd = random.Random(seed)
+            return lambda s: (s not in vowel_sigs, max(int(self.sig_len[s]), 3 + seed % 3), rnd.random())
+
+        def run_passes(search: _Search, budget_total: float, orders: list = orders) -> bool:
             t0 = time.monotonic()
             for i, key in enumerate(orders):
                 budget = (budget_total - (time.monotonic() - t0)) / (len(orders) - i)
@@ -210,22 +220,32 @@ class Lexicon:
             return False
 
         t_start = time.monotonic()
-        # Start-letter sort: pin each of the longest words starting with the letter and solve the
-        # rest, so combos built around a big word with that letter are always in the results.
+        # Start-letter and best-word sorts: pin each of the top words for that sort and solve the
+        # rest, so combos built around those words are always in the results.
         pin_searches = []
+        cands = []
         if start:
             cands = [s for s in sigs.tolist() if any(w.startswith(start) for w in self.allowed_words(s, flt))]
             cands.sort(key=lambda s: (-self.sig_len[s], -self.sig_score[s]))
-            for s in cands[:12]:
-                rack2 = rack - self.sig_counts[s]
-                fit = (self.sig_counts[sigs] <= rack2).all(axis=1)
-                q = quest_sigs if (quest and not pinned_q and quest_sigs and s not in quest_sigs) else None
-                pin_searches.append(_Search(self, rack2, np.minimum(allowed_left, rack2), sigs[fit], slack,
-                                            quest=q, prefix=(int(s),)))
-        pin_budget = time_limit / 3 if pin_searches else 0.0
+        elif sort == "best":
+            cands = sorted(sigs.tolist(), key=lambda s: (-self.sig_score[s], -self.sig_len[s]))
+        for s in cands[:12]:
+            rack2 = rack - self.sig_counts[s]
+            fit = (self.sig_counts[sigs] <= rack2).all(axis=1)
+            q = quest_sigs if (quest and not pinned_q and quest_sigs and s not in quest_sigs) else None
+            pin_searches.append(_Search(self, rack2, np.minimum(allowed_left, rack2), sigs[fit], slack,
+                                        quest=q, prefix=(int(s),)))
+        if sort == "vowels" and vowel_sigs:
+            # combos made only of words that can start with a vowel, then vowel-first in general.
+            # Shuffled restarts, since one long pass only varies the last few words.
+            q = quest_sigs if (quest and not pinned_q and quest_sigs) else None
+            only = np.array([s for s in sigs.tolist() if s in vowel_sigs], dtype=np.int64)
+            pin_searches.append(_Search(self, rack, allowed_left, only, slack))
+            pin_searches.append(_Search(self, rack, allowed_left, sigs, slack, quest=q, cap=1500))
+        pin_budget = time_limit * (0.6 if sort == "vowels" else 1 / 3) if pin_searches else 0.0
         for i, ps in enumerate(pin_searches):
             b = (pin_budget - (time.monotonic() - t_start)) / (len(pin_searches) - i)
-            run_passes(ps, max(b, 0.02))
+            run_passes(ps, max(b, 0.02), [vowel_order(k) for k in range(8)] if sort == "vowels" else orders)
 
         # With a quest, run a quest-required search too (each has its own best leftover), so
         # quest combos show up even when they leave more letters over than the overall best.
@@ -248,16 +268,22 @@ class Lexicon:
         sols = list(merged.values())
         for s in sols:
             s["nq"] = pinned_q + sum(1 for sig in s["key"] if sig in quest_sigs)
+            s["nv"] = sum(1 for sig in s["key"] if sig in vowel_sigs)
+            s["best"] = max((int(self.sig_score[sig]) for sig in s["key"]), default=0)
         quest_lefts = [s["left_n"] for s in sols if s["nq"] > 0]
         # keep the top N under each sort so the client can re-sort locally
         keyfns = {
             "fewest": lambda s: (s["left_n"], s["n"], -s["score"]),
             "most": lambda s: (s["left_n"], -s["n"], -s["score"]),
-            "score": lambda s: (s["left_n"], -s["score"], s["n"]),
+            "best": lambda s: (-s["best"], s["left_n"], -s["score"], s["n"]),
+            "vowels": lambda s: (s["left_n"], -s["nv"], -s["score"], s["n"]),
             "longest": lambda s: (s["left_n"], -s["longest"], s["n"]),
         }
         if quest:
             keyfns["quest"] = lambda s: (s["nq"] == 0, s["left_n"], -s["nq"], s["n"])
+            if sort in ("best", "vowels"):
+                by_sort = keyfns[sort]
+                keyfns["quest_" + sort] = lambda s: (s["nq"] == 0, *by_sort(s))
         if start:
             # longest (then highest-scoring) word that starts with the letter, any anagram counts
             starts_cache: dict[int, bool] = {}
@@ -293,7 +319,8 @@ class Lexicon:
                 ws = sorted(self.allowed_words(sig, flt), key=word_order)
                 groups.append([self.word_info(w, quest) for w in ws])
             out.append({"groups": groups, "left": s["left"], "left_n": s["left_n"], "n": s["n"],
-                        "score": s["score"], "longest": s["longest"], "nq": s["nq"]})
+                        "score": s["score"], "longest": s["longest"], "nq": s["nq"],
+                        "nv": s["nv"], "best": s["best"]})
         return {
             "solutions": out,
             "pinned": pinned_info,
